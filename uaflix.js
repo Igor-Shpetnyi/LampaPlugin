@@ -6,16 +6,17 @@
  * Lampa's own player.
  *
  * Network (checked live, Dec 2026):
- *  - uafix.net and ashdi.vip pages: fetched straight from the device.
- *    Lampa on Samsung/LG runs as a packaged app; on Android `native()`
- *    goes through Java — neither is held back by CORS.
- *  - zetvideo.net player pages return 404 without a Referer header, which
- *    page JS can't set, so on TVs they go through the Cloudflare Worker.
- *    (The Worker can't be used for uafix.net / ashdi.vip: both answer 403
- *    to Cloudflare Workers.)
- *  - HLS streams play straight from the CDNs.
- *  - On localhost (dev/server.js in a desktop browser) every request goes
- *    through the dev server's /proxy instead.
+ *  - uafix.net, zetvideo.net and ashdi.vip pages send no CORS headers, and
+ *    zetvideo also needs a Referer page JS can't set. Lampa on Samsung/LG
+ *    is held back by CORS just like a desktop browser (seen on a real TV),
+ *    so pages go through our proxy on Vercel (api/proxy.js). Cloudflare
+ *    Workers can't be used: uafix.net and ashdi.vip answer 403 to them.
+ *  - On Android `native()` goes through Java: no CORS, Referer allowed,
+ *    so no proxy at all.
+ *  - HLS: zetvideo streams are open to any origin and play directly.
+ *    ashdi segments only allow ashdi.vip, so they go through the proxy
+ *    too, unless Lampa plays them natively (Android, Tizen player).
+ *  - On localhost (dev/server.js) the dev server's /proxy is used instead.
  *
  * Written in ES5: older TV browsers don't run anything newer.
  * V2 scope: movies only. Series are a planned follow-up.
@@ -23,13 +24,12 @@
 (function () {
     'use strict';
 
-    var VERSION = '2.0.0';
+    var VERSION = '2.1.0';
     var DOMAIN = 'uafix.net';
     var BASE = 'https://' + DOMAIN;
 
-    var KEY_REFERER_PROXY = 'uaflix_referer_proxy';
-    var DEFAULT_REFERER_PROXY = 'https://uaflix-cors-proxy.igor-shpetnyi.workers.dev/?url=';
-    var KEY_PROXY_ALL = 'uaflix_proxy_all';
+    var KEY_PROXY = 'uaflix_proxy2';
+    var DEFAULT_PROXY = 'https://lampa-plugin-eta.vercel.app/api/proxy?url=';
     var KEY_MATCH_CACHE = 'uaflix_match_cache';
     var MATCH_TTL = 1000 * 60 * 60 * 24 * 14;
     var MAX_PROBES = 5;
@@ -69,23 +69,17 @@
         return /(^|\.)zetvideo\.net$/.test(hostOf(url));
     }
 
+    function proxyBase() {
+        return isDev() ? devProxy() : setting(KEY_PROXY, DEFAULT_PROXY);
+    }
+
     function route(url) {
-        var enc = encodeURIComponent(url);
-        if (isDev()) return { url: devProxy() + enc };
-
-        var all = setting(KEY_PROXY_ALL, '');
-        if (all) return { url: all + enc };
-
-        if (Lampa.Platform.is('android')) {
-            // Java-side request: may carry a Referer, so no proxy at all.
+        if (!isDev() && Lampa.Platform.is('android')) {
+            // Java-side request: no CORS, may carry a Referer.
             return { url: url, headers: needsReferer(url) ? { Referer: BASE + '/' } : null };
         }
-
-        if (needsReferer(url)) {
-            var p = setting(KEY_REFERER_PROXY, DEFAULT_REFERER_PROXY);
-            if (p) return { url: p + enc };
-        }
-        return { url: url };
+        var p = proxyBase();
+        return { url: p ? p + encodeURIComponent(url) : url };
     }
 
     function get(url, onOk, onErr) {
@@ -110,12 +104,19 @@
         }
     }
 
-    // URL for the player itself. Streams are played straight from the CDN,
-    // except in the desktop dev bench, where ashdi's segments (CORS limited
-    // to ashdi.vip) would be refused by hls.js.
+    // Native players (Android, Samsung's Tizen player) ignore CORS; the
+    // web player (hls.js / <video crossorigin>) needs open CORS headers,
+    // which ashdi's segments don't have.
+    function nativePlayer() {
+        if (isDev()) return false;
+        if (Lampa.Platform.is('android')) return true;
+        return Lampa.Platform.is('tizen') && Lampa.Storage.field('player') === 'tizen';
+    }
+
     function streamUrl(url) {
-        if (isDev() && /(^|\.)ashdi\.vip$/.test(hostOf(url))) return devProxy() + encodeURIComponent(url);
-        return url;
+        if (!/(^|\.)ashdi\.vip$/.test(hostOf(url)) || nativePlayer()) return url;
+        var p = proxyBase();
+        return p ? p + encodeURIComponent(url) : url;
     }
 
     // ---------------------------------------------------------------
@@ -507,13 +508,8 @@
         });
         Lampa.SettingsApi.addParam({
             component: 'uaflix',
-            param: { name: KEY_REFERER_PROXY, type: 'input', values: '', default: DEFAULT_REFERER_PROXY, placeholder: DEFAULT_REFERER_PROXY },
-            field: { name: 'Проксі для zetvideo', description: 'Потрібен для плеєра zetvideo (сайт вимагає Referer). "-" — вимкнути' }
-        });
-        Lampa.SettingsApi.addParam({
-            component: 'uaflix',
-            param: { name: KEY_PROXY_ALL, type: 'input', values: '', default: '', placeholder: 'вимкнено' },
-            field: { name: 'Проксі для всіх запитів', description: 'Лише якщо прямі запити з пристрою не проходять. Порожньо — вимкнено' }
+            param: { name: KEY_PROXY, type: 'input', values: '', default: DEFAULT_PROXY, placeholder: DEFAULT_PROXY },
+            field: { name: 'Проксі', description: 'Через нього йдуть запити до сайтів (крім Android). "-" — звертатись напряму' }
         });
         Lampa.SettingsApi.addParam({
             component: 'uaflix',
