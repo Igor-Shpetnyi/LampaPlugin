@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    var VERSION = '2.1.0';
+    var VERSION = '2.1.1';
     var DOMAIN = 'uafix.net';
     var BASE = 'https://' + DOMAIN;
 
@@ -173,6 +173,14 @@
         players.forEach(function (p, i) {
             p.label = (labels.length === players.length && labels[i]) ? labels[i] : ('Плеєр ' + (i + 1));
         });
+
+        // Seen from a non-Ukrainian IP (our proxy runs abroad) the page hides
+        // its players behind a trailer, but the og:video:iframe meta still
+        // names the main (zetvideo) one.
+        if (!players.length) {
+            var og = /property="og:video:iframe" content="[^"]*?src='(https?:\/\/(?:[a-z0-9-]+\.)*(zetvideo\.net|ashdi\.vip)\/(vod|serial)\/\d+)'/.exec(html);
+            if (og) players.push({ src: og[1], host: og[2], kind: og[3], label: 'Дивитись онлайн' });
+        }
 
         return {
             url: url,
